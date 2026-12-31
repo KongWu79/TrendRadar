@@ -10,7 +10,9 @@
 5. 输出标准 SearchData 数据集合
 """
 
+import re
 import time
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
@@ -77,6 +79,33 @@ def _build_url_dedup_key(url: str) -> str:
         return urlunparse((scheme, netloc, path, parsed.params, parsed.query, ""))
     except Exception:
         return norm.lower()
+
+
+def _normalize_title_for_dedup(title: str) -> str:
+    """标准化标题用于去重：去掉尾部站点后缀并忽略标点空白差异"""
+    if not title:
+        return ""
+    s = title.strip()
+    # 去掉常见尾部媒体后缀，如 "-金融界"、"_东方财富网"、" | 智库洞察"
+    s = re.sub(r"\s*[-_—–|｜]\s*[\u4e00-\u9fffA-Za-z0-9《》]{2,16}$", "", s)
+    # 仅保留中英文与数字并转小写，消除全半角引号和标点差异
+    s = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", s).lower()
+    return s
+
+
+def _is_duplicate_title(norm_title: str, seen_titles: List[str], threshold: float = 0.78) -> bool:
+    """判断标准化标题是否与已保留标题重复或高度相似（同文转载）"""
+    if not norm_title:
+        return False
+    for prev in seen_titles:
+        if norm_title == prev:
+            return True
+        if len(norm_title) >= 12 and len(prev) >= 12:
+            if norm_title in prev or prev in norm_title:
+                return True
+            if SequenceMatcher(None, norm_title, prev).ratio() >= threshold:
+                return True
+    return False
 
 
 def _matches_excluded_site(url: str, excluded_domains: List[str]) -> bool:
@@ -167,6 +196,7 @@ class WebSearchFetcher:
         exclude_sites: List[str],
         freshness_days: int,
         max_items: int,
+        seen_titles: Optional[List[str]] = None,
     ) -> List[SearchItem]:
         """
         对单个主题的候选结果执行本地 5 步质量筛选漏斗：
@@ -211,12 +241,25 @@ class WebSearchFetcher:
 
             filtered.append(item)
 
-        # 5. 排序与截断
+        # 5. 排序、标题去重与截断（先按质量和时间排序，再按标准化标题去重，最后截断）
         filtered.sort(key=lambda x: (x.score, x.published_at or ""), reverse=True)
-        if max_items > 0:
-            filtered = filtered[:max_items]
-
-        return filtered
+        deduped: List[SearchItem] = []
+        local_seen: List[str] = list(seen_titles) if seen_titles else []
+        for item in filtered:
+            norm_title = _normalize_title_for_dedup(item.title)
+            if _is_duplicate_title(norm_title, local_seen):
+                continue
+            if norm_title:
+                local_seen.append(norm_title)
+            deduped.append(item)
+            if max_items > 0 and len(deduped) >= max_items:
+                break
+        if seen_titles is not None:
+            for item in deduped:
+                nt = _normalize_title_for_dedup(item.title)
+                if nt and nt not in seen_titles:
+                    seen_titles.append(nt)
+        return deduped
 
     @staticmethod
     def _merge_item(dedup_map: Dict[str, SearchItem], item: SearchItem) -> None:
@@ -291,6 +334,7 @@ class WebSearchFetcher:
         print(f"[联网搜索] 开始执行 {len(self.topics)} 个搜索主题（查询模式：{self.query_mode}）...")
 
         request_count = 0
+        global_seen_titles: List[str] = []
 
         for topic in self.topics:
             provider_name = (topic.provider or self.global_provider or "deepseek").strip().lower()
@@ -395,6 +439,7 @@ class WebSearchFetcher:
                 exclude_sites=merged_exclude_sites,
                 freshness_days=effective_freshness,
                 max_items=effective_max_items,
+                seen_titles=global_seen_titles,
             )
             all_items[topic.id] = filtered_items
             print(
