@@ -8,10 +8,64 @@
 - count_word_frequency: 统计词频
 """
 
+from difflib import SequenceMatcher
+import re
 from typing import Dict, List, Tuple, Optional, Callable
 
 from trendradar.core.frequency import matches_word_groups, _word_matches
 from trendradar.utils.time import DEFAULT_TIMEZONE
+
+
+def _normalize_hotlist_title(title: str) -> str:
+    """标准化热榜标题用于跨平台去重（去掉常见电报/快讯前缀与标点空白）"""
+    if not title:
+        return ""
+    s = title.strip()
+    # 去掉常见财经快讯前缀，如 "财联社12月31日电，"、"金十数据12月31日讯，"、"格隆汇12月31日｜"
+    s = re.sub(r"^(?:财联社|金十数据|格隆汇|华尔街见闻)\d{1,2}月\d{1,2}日(?:电|讯)?[，,：:|｜丨\s]*", "", s)
+    # 去掉尾部站点后缀，如 " | 环球市场"、" - 财联社"
+    s = re.sub(r"\s*[-_—–|｜]\s*[\u4e00-\u9fffA-Za-z0-9《》]{2,12}$", "", s)
+    # 仅保留中英文与数字并转小写
+    s = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", s).lower()
+    return s
+
+
+def _deduplicate_hotlist_titles(sorted_titles: List[Dict], threshold: float = 0.80) -> List[Dict]:
+    """对已按权重排序的热榜条目按标准化标题跨平台去重，保留权重最高项并合并来源名"""
+    deduped: List[Dict] = []
+    seen_norms: List[str] = []
+    merged_sources: List[List[str]] = []
+
+    for item in sorted_titles:
+        norm = _normalize_hotlist_title(item.get("title", ""))
+        src = (item.get("source_name") or "").strip()
+
+        match_idx = -1
+        if norm:
+            for idx, prev in enumerate(seen_norms):
+                if norm == prev:
+                    match_idx = idx
+                    break
+                if len(norm) >= 12 and len(prev) >= 12:
+                    if norm in prev or prev in norm:
+                        match_idx = idx
+                        break
+                    if SequenceMatcher(None, norm, prev).ratio() >= threshold:
+                        match_idx = idx
+                        break
+
+        if match_idx >= 0:
+            if src and src not in merged_sources[match_idx]:
+                merged_sources[match_idx].append(src)
+                deduped[match_idx]["source_name"] = "/".join(merged_sources[match_idx])
+            continue
+
+        cloned = dict(item)
+        deduped.append(cloned)
+        seen_norms.append(norm)
+        merged_sources.append([src] if src else [])
+
+    return deduped
 
 
 def calculate_news_weight(
@@ -448,6 +502,10 @@ def count_word_frequency(
             ),
         )
 
+        # 跨平台标题去重（保留权重最高项，合并多个来源名称）
+        sorted_titles = _deduplicate_hotlist_titles(sorted_titles)
+        dedup_count = len(sorted_titles)
+
         # 应用最大显示数量限制（优先级：单独配置 > 全局配置）
         group_max_count = group_key_to_max_count.get(group_key, 0)
         if group_max_count == 0:
@@ -463,11 +521,11 @@ def count_word_frequency(
         stats.append(
             {
                 "word": display_word,
-                "count": data["count"],
+                "count": dedup_count,
                 "position": group_key_to_position.get(group_key, 999),
                 "titles": sorted_titles,
                 "percentage": (
-                    round(data["count"] / total_titles * 100, 2)
+                    round(dedup_count / total_titles * 100, 2)
                     if total_titles > 0
                     else 0
                 ),
