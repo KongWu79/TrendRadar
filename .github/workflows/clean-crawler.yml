@@ -9,6 +9,8 @@ name: Check In
 #   2. 每 7 天内至少运行一次 / Run at least once every 7 days
 
 on:
+  schedule:
+    - cron: "15 12 * * 1,4" # 北京时间每周一、周四 20:15 (UTC 12:15) 自动签到续期
   workflow_dispatch:
 
 jobs:
