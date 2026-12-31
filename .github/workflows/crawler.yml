@@ -1,4 +1,5 @@
 name: Get Hot News
+# Repository: KongWu79/TrendRadar
 
 on:
   schedule:
