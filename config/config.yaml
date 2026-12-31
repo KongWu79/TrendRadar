@@ -40,7 +40,7 @@ app:
 # 详细时间线图请查看 config/timeline.yaml
 # ===============================================================
 schedule:
-  enabled: true                         # 是否启用调度系统（true=启用, false=关闭，默认关闭）
+  enabled: false                        # 是否启用调度系统（true=启用, false=关闭，默认关闭）
   preset: "night_owl"             # 预设模板名称（见上方说明）
 
 
@@ -90,6 +90,21 @@ platforms:
     - id: "zhihu"
       name: "知乎"
       expected_domain: "zhihu.com"
+    - id: "cls-telegraph"
+      name: "财联社电报"
+      expected_domain: "cls.cn"
+    - id: "wallstreetcn-quick"
+      name: "华尔街见闻快讯"
+      expected_domain: "wallstreetcn.com"
+    - id: "gelonghui"
+      name: "格隆汇"
+      expected_domain: "gelonghui.com"
+    - id: "jin10"
+      name: "金十数据"
+      expected_domain: "jin10.com"
+    - id: "xueqiu-hotstock"
+      name: "雪球热门股"
+      expected_domain: "xueqiu.com"
 
 
 
@@ -147,7 +162,7 @@ rss:
 #   - 默认内置 DeepSeek 搜索引擎，后续也可接入其他搜索服务
 # ===============================================================
 web_search:
-  enabled: false                      # 是否开启联网搜索（true=开启, false=关闭，默认关闭）
+  enabled: true                       # 是否开启联网搜索（true=开启, false=关闭，默认关闭）
   provider: "deepseek"                # 搜索引擎（默认 deepseek，后续可扩展其他引擎）
   queries_file: ""                    # 搜索任务文件（留空默认用 config/search_queries.txt）
                                       # 自定义文件可放到 config/custom/search/ 目录，直接填文件名即可
