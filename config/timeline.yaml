@@ -331,7 +331,7 @@ presets:
       late_night:
         name: "深夜汇总"
         start: "22:00"
-        end: "01:00"               # start > end → 自动识别为跨日
+        end: "23:59"               # 当晚结束，避免跨日重复推送
         analyze: true              # AI 做全天汇总分析
         ai_mode: "daily"           # AI 也分析全天内容
         push: true                 # 深夜推送当日完整汇总
