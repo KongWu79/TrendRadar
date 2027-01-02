@@ -30,30 +30,87 @@ def _normalize_hotlist_title(title: str) -> str:
     return s
 
 
+def _conflict_area(title: str) -> str:
+    """只为军事标题识别冲突地区，用于同一版简报的选题排序。"""
+    if not re.search(r"空袭|轰炸|军事打击|军事行动|袭击|再袭|遭袭|遭打击|战争|导弹|攻势|美军.{0,15}(打击|部署|出兵)", title):
+        return ""
+    for area, pattern in (
+        ("古巴", r"古巴|哈瓦那"),
+        ("伊朗", r"伊朗|德黑兰|对伊|美伊|伊军|镐山|福尔多"),
+        ("俄乌", r"俄乌|乌克兰|基辅|莫斯科"),
+        ("加沙", r"加沙|哈马斯"),
+        ("黎巴嫩", r"黎巴嫩|贝鲁特"),
+    ):
+        if re.search(pattern, title):
+            return area
+    return ""
+
+
+def _event_key(title: str) -> str:
+    """同一天内少数高频事件的不同写法。计划、已发生、回应分别处理。"""
+    if re.search(r"新年贺词|新年致辞", title) and re.search(r"习近平|国家主席", title):
+        return "国家主席新年贺词"
+    area = _conflict_area(title)
+    if area in ("古巴", "伊朗") and re.search(r"空袭|轰炸|军事打击|再袭", title):
+        if re.search(r"准备|可能|计划|考虑|拟对", title):
+            return area + ":准备"
+        if re.search(r"反击|报复|拦截|回击", title):
+            return area + ":回应"
+        if area == "伊朗" and re.search(r"对伊|美以|以美|美军|特朗普|伊朗遭", title):
+            return "美以对伊空袭"
+        if area == "古巴" and re.search(r"美国|美军|美方", title):
+            return "美军对古巴空袭"
+    return ""
+
+
+def _same_story(a: Dict, b: Dict, threshold: float = 0.80) -> bool:
+    if a.get("url") and a["url"] == b.get("url"):
+        return True
+    x, y = a.get("title") or "", b.get("title") or ""
+    left, right = _normalize_hotlist_title(x), _normalize_hotlist_title(y)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    key = _event_key(x)
+    other_key = _event_key(y)
+    if key and other_key:
+        return key == other_key
+    if min(len(left), len(right)) < 12:
+        return False
+    # 不同公司、不同金额或不同政策方向不能只凭相似标题合并。
+    markers = r"\d+(?:\.\d+)?|泸州老窖|东阿阿胶|格力电器|降息|加息|上调|下调|增持|减持|未证实|否认|辟谣|可能|计划"
+    if re.findall(markers, x) != re.findall(markers, y):
+        return False
+    return left in right or right in left or SequenceMatcher(None, left, right).ratio() >= threshold
+
+
+def distinct_search_groups(groups, hotlist):
+    """按搜索主题顺序保留首条，排除已选热榜及其他主题的重复结果。"""
+    seen = [item for group in hotlist or [] for item in group["titles"]]
+    result = []
+    for group in groups or []:
+        titles = []
+        for item in group["titles"]:
+            if any(_same_story(item, prior, 0.90) for prior in seen):
+                continue
+            titles.append(item)
+            seen.append(item)
+        if titles:
+            result.append(dict(group, titles=titles, count=len(titles)))
+    return result or None
+
+
 def _deduplicate_hotlist_titles(sorted_titles: List[Dict], threshold: float = 0.80) -> List[Dict]:
     """对已按权重排序的热榜条目按标准化标题跨平台去重，保留权重最高项并合并来源名"""
     deduped: List[Dict] = []
-    seen_norms: List[str] = []
     merged_sources: List[List[str]] = []
 
     for item in sorted_titles:
-        norm = _normalize_hotlist_title(item.get("title", ""))
         src = (item.get("source_name") or "").strip()
 
-        match_idx = -1
-        if norm:
-            for idx, prev in enumerate(seen_norms):
-                if norm == prev:
-                    match_idx = idx
-                    break
-                if len(norm) >= 12 and len(prev) >= 12:
-                    if norm in prev or prev in norm:
-                        match_idx = idx
-                        break
-                    if SequenceMatcher(None, norm, prev).ratio() >= threshold:
-                        match_idx = idx
-                        break
-
+        match_idx = next((i for i, prev in enumerate(deduped)
+                          if _same_story(item, prev, threshold)), -1)
         if match_idx >= 0:
             if src and src not in merged_sources[match_idx]:
                 merged_sources[match_idx].append(src)
@@ -62,7 +119,6 @@ def _deduplicate_hotlist_titles(sorted_titles: List[Dict], threshold: float = 0.
 
         cloned = dict(item)
         deduped.append(cloned)
-        seen_norms.append(norm)
         merged_sources.append([src] if src else [])
 
     return deduped
@@ -487,6 +543,7 @@ def count_word_frequency(
         group["group_key"]: group.get("display_name") for group in word_groups
     }
 
+    selected_titles = []
     for group_key, data in word_stats.items():
         all_titles = []
         for source_id, title_list in data["titles"].items():
@@ -504,7 +561,24 @@ def count_word_frequency(
 
         # 跨平台标题去重（保留权重最高项，合并多个来源名称）
         sorted_titles = _deduplicate_hotlist_titles(sorted_titles)
+        sorted_titles = [
+            item for item in sorted_titles
+            if not any(_same_story(item, prior, 0.90) for prior in selected_titles)
+        ]
         dedup_count = len(sorted_titles)
+        if group_key_to_display_name.get(group_key) == "国际局势与军事冲突":
+            # 先选不同战区的头条。其他进展仅在仍有空位时补充。
+            areas, leads, others, rest = set(), [], [], []
+            for item in sorted_titles:
+                area = _conflict_area(item["title"])
+                if not area:
+                    others.append(item)
+                elif area in areas:
+                    rest.append(item)
+                else:
+                    leads.append(item)
+                    areas.add(area)
+            sorted_titles = leads + others + rest
 
         # 应用最大显示数量限制（优先级：单独配置 > 全局配置）
         group_max_count = group_key_to_max_count.get(group_key, 0)
@@ -514,6 +588,7 @@ def count_word_frequency(
 
         if group_max_count > 0:
             sorted_titles = sorted_titles[:group_max_count]
+        selected_titles.extend(sorted_titles)
 
         # 优先使用 display_name，否则使用 group_key
         display_word = group_key_to_display_name.get(group_key) or group_key
