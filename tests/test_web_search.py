@@ -1027,5 +1027,58 @@ class EndToEndAndCLITests(unittest.TestCase):
             self.assertTrue(all(status in ("pass", "warn") for status, _, _ in checks), checks)
 
 
+class SearchFreshnessTests(unittest.TestCase):
+    """固定回放日期，无需网络或真实凭证。"""
+
+    def setUp(self):
+        from trendradar.crawler.search.fetcher import WebSearchFetcher
+        import pytz
+
+        now = pytz.timezone("Asia/Shanghai").localize(datetime(2027, 1, 2, 13, 14))
+        for module in ("trendradar.utils.time", "trendradar.crawler.search.fetcher"):
+            clock = patch(module + ".get_configured_time", return_value=now)
+            clock.start()
+            self.addCleanup(clock.stop)
+        self.fetcher = WebSearchFetcher({"MIN_SCORE": 0.6, "MIN_AUTHORITY": 2}, [])
+
+    def check_item(self, title, *, expected, **overrides):
+        fields = dict(topic_id="a", score=0.8, authority=3,
+                      published_at="2027-01-01T00:00:00+08:00")
+        item = SearchItem(title=title, **{**fields, **overrides})
+        self.assertEqual(self.fetcher.accepts_result(item, 3), expected, title)
+
+    def test_reference_pages_not_articles(self):
+        for path in ("stockcalendar/000568.html#2", "stockcalendar/000651.html",
+                     "gpzy/stock/000568.html", "notices/stock/000651.html"):
+            self.check_item("资料页", expected=False, url="https://data.eastmoney.com/" + path)
+        self.check_item("格力电器：2025年年度报告", expected=True,
+                        url="https://data.eastmoney.com/notices/detail/000651/AN123.html")
+
+    def test_historical_reporting_period_is_not_publication_date(self):
+        for title in (
+            "格力电器发布2025年年度报告",
+            "泸州老窖今日发布2026年度业绩预告",
+            "2027年1月1日披露截至2025年12月31日的年度财报",
+            "格力电器补发2026年6月18日公告的2025年年报更正说明",
+            "东阿阿胶2025年年度报告（修订版） - 2025-12-31",
+            "2026年全年经营数据公布，含2025年对比数据",
+        ):
+            self.check_item(title, expected=True,
+                            snippet="公司于2026年04月29日披露上一期报告。",
+                            summary="截至2025年12月31日，公司营收同比增长。")
+
+    def test_old_dates_and_quality(self):
+        for title in ("格力电器(000651) - 2026-06-18", "截至2026年06月05日股权质押比例",
+                      "2026年6月18日发布2025年度报告", "公告日期：2026/06/18"):
+            self.check_item(title, expected=False)
+        self.check_item("历史公告", snippet="发布时间：2026-06-18", expected=False)
+        self.check_item("历史公告", summary="披露日期：2026年6月18日", expected=False)
+        self.check_item("年报", published_at="2026-12-30T13:13:59+08:00", expected=False)
+        self.check_item("年报", published_at="2026-12-30T13:14:00+08:00", expected=True)
+        self.check_item("低分", score=0.59, expected=False)
+        self.check_item("权威度不足", authority=1, expected=False)
+        self.check_item("正常新闻", score=0.6, authority=2, expected=True)
+
+
 if __name__ == "__main__":
     unittest.main()

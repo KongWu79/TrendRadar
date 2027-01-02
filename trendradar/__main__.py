@@ -1583,6 +1583,26 @@ class NewsAnalyzer:
         ws_config = self.ctx.web_search_config
         global_max = ws_config.get("MAX_ITEMS_PER_TOPIC", 8)
 
+        # 同一天已写入 R2 的旧记录也要按当前规则过滤，不改动原始数据库。
+        from trendradar.crawler.search import WebSearchFetcher, load_search_queries
+        try:
+            topics, _, _ = load_search_queries(self.search_file or ws_config.get("QUERIES_FILE") or None)
+        except FileNotFoundError:
+            topics = []
+        checker = WebSearchFetcher(ws_config, topics, timezone=self.ctx.timezone)
+        topic_days = {t.id: t.freshness_days for t in topics if t.freshness_days is not None}
+
+        def eligible(items):
+            return {
+                tid: [it for it in rows if checker.accepts_result(
+                    it, topic_days.get(tid, checker.global_freshness_days)
+                )]
+                for tid, rows in items.items()
+            }
+
+        if new_items_dict:
+            new_items_dict = eligible(new_items_dict)
+
         # 构建新增 URL 集合（按 topic_id）
         new_url_map: Dict[str, set] = {}
         if new_items_dict:
@@ -1612,6 +1632,8 @@ class NewsAnalyzer:
             id_to_query = {**all_data.id_to_query, **search_data.id_to_query}
             id_to_provider = {**all_data.id_to_provider, **search_data.id_to_provider}
 
+        if self.report_mode != "incremental":
+            base_items_dict = eligible(base_items_dict)
         self._search_total_count = sum(len(v) for v in base_items_dict.values())
 
         if not search_display_enabled:

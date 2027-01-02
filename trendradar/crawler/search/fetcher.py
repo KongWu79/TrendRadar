@@ -12,6 +12,7 @@
 
 import re
 import time
+from datetime import date, timedelta
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
@@ -124,6 +125,68 @@ def _matches_excluded_site(url: str, excluded_domains: List[str]) -> bool:
     return False
 
 
+# 只拦截资料库、汇总列表等固定路由，保留同域的新闻、公告详情和 PDF。
+def _is_reference_page(url: str) -> bool:
+    try:
+        page = urlparse(url or "")
+        host = (page.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    path = page.path.lower()
+    if path.endswith(".pdf"):
+        return False
+    if host == "data.eastmoney.com":
+        return bool(re.match(
+            r"^/(?:stockcalendar|gddg|gpzy|lsjysj|stockdata|notices/stock)(?:/|$)", path
+        ))
+    if host in {"f10.eastmoney.com", "emweb.eastmoney.com"}:
+        return path == "/" or path.endswith(("/index", "/index.html", "/indexdetail"))
+    if host == "stockpage.10jqka.com.cn":
+        return bool(re.fullmatch(r"/\d{6}/(?:company/|finance/|news/)?", path))
+    return False
+
+
+_FULL_DATE = re.compile(r"(?<!\d)(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})(?!\d)日?")
+_REPORT = re.compile(r"年报|年度报告|年度财报|财务报告|半年报|季报|季度报告|业绩(?:预告|快报)|财报")
+_RELEASE = re.compile(r"(?:发布|披露|刊登|公告)(?:日期|时间|日)[：:\s]*$")
+
+
+def _stale_search_text(item: SearchItem, days: int, today: date) -> bool:
+    """只认确定的发布日期或历史快照，不把报告期、比较基期当成新闻日期。"""
+    if days <= 0:
+        return False
+    cutoff = today - timedelta(days=days)
+    title = item.title or ""
+    report = bool(_REPORT.search(title))
+    for index, text in enumerate((title, item.snippet or "", item.summary or "")):
+        dates = []
+        for match in _FULL_DATE.finditer(text):
+            try:
+                day = date(*map(int, match.groups()))
+            except ValueError:
+                continue
+            before, after = text[:match.start()].rstrip(), text[match.end():].lstrip()
+            labelled = _RELEASE.search(before)
+            # 摘要中往往引用以往公告。仅采信开头明确标注的本文发布日期。
+            if index:
+                if not report and labelled and _RELEASE.fullmatch(before.strip("【】 ")):
+                    dates.append(day)
+                continue
+            # 更正或补发的标题可能引用原公告的完整日期。
+            if report and not labelled and re.search(r"今日|近日|最新|更正|修订|补发|补充披露", title):
+                continue
+            if labelled or re.match(r"^(?:正式)?(?:发布|披露|刊登|公告)(?!期)", after):
+                dates.append(day)
+            elif not report and (
+                (not after and (not before or before.endswith(("-", "｜", "|", "：", ":"))))
+                or (before.endswith(("截至", "截止", "截止至")) and "质押" in title)
+            ):
+                dates.append(day)
+        if dates:
+            return max(dates) < cutoff
+    return False
+
+
 class WebSearchFetcher:
     """联网搜索抓取与筛选调度器"""
 
@@ -188,6 +251,36 @@ class WebSearchFetcher:
             )
         return self._provider_cache[key]
 
+    def accepts_result(self, item: SearchItem, freshness_days: int) -> bool:
+        """新抓取和缓存回放共用质量检查，避免过期页面重新进入晚报。"""
+        if _is_reference_page(item.url):
+            return False
+
+        # 2. 时效过滤（无发布日期默认保留，避免误杀刚发布的网页）
+        if freshness_days > 0 and item.published_at:
+            if not is_within_days(item.published_at, freshness_days, self.timezone):
+                return False
+
+        if freshness_days > 0 and _stale_search_text(
+            item, freshness_days, get_configured_time(self.timezone).date()
+        ):
+            return False
+
+        # 3. 质量分过滤（仅当设置了门槛且引擎给出了评分时过滤）
+        if self.min_score > 0 and (item.score > 0 or item.raw_score > 0):
+            if item.score < self.min_score:
+                return False
+
+        # 4. 权威度过滤
+        if self.min_authority >= 0:
+            if item.authority < 0:
+                if not self.allow_unknown_authority:
+                    return False
+            elif item.authority < self.min_authority:
+                return False
+
+        return True
+
     def _filter_topic_items(
         self,
         candidates: List[SearchItem],
@@ -221,25 +314,8 @@ class WebSearchFetcher:
             if exclude_domains and _matches_excluded_site(item.url, exclude_domains):
                 continue
 
-            # 2. 时效过滤（无发布日期默认保留，避免误杀刚发布的网页）
-            if freshness_days > 0 and item.published_at:
-                if not is_within_days(item.published_at, freshness_days, self.timezone):
-                    continue
-
-            # 3. 质量分过滤（仅当设置了门槛且引擎给出了评分时过滤）
-            if self.min_score > 0 and (item.score > 0 or item.raw_score > 0):
-                if item.score < self.min_score:
-                    continue
-
-            # 4. 权威度过滤
-            if self.min_authority >= 0:
-                if item.authority < 0:
-                    if not self.allow_unknown_authority:
-                        continue
-                elif item.authority < self.min_authority:
-                    continue
-
-            filtered.append(item)
+            if self.accepts_result(item, freshness_days):
+                filtered.append(item)
 
         # 5. 排序、标题去重与截断（先按质量和时间排序，再按标准化标题去重，最后截断）
         filtered.sort(key=lambda x: (x.score, x.published_at or ""), reverse=True)
