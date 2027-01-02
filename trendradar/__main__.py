@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 from trendradar.context import AppContext
 from trendradar import __version__
 from trendradar.core import load_config
-from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
+from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats, distinct_search_groups
 from trendradar.crawler import DataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old, format_iso_time_friendly
@@ -719,6 +719,10 @@ class NewsAnalyzer:
             stats, total_titles = [], 0
 
         self._hotlist_total_count = total_titles
+        if search_items:
+            search_items = distinct_search_groups(search_items, stats)
+        if search_new_items:
+            search_new_items = distinct_search_groups(search_new_items, stats)
 
         # 如果是 platform 模式，转换数据结构
         if self.ctx.display_mode == "platform" and stats:
@@ -1636,7 +1640,7 @@ class NewsAnalyzer:
                 )
                 if global_max > 0 and self.report_mode == "daily":
                     # daily 模式合并全天多批结果时，也避免单个主题无限膨胀
-                    sorted_list = sorted_list[:max(global_max, len(search_data.items.get(tid, [])))]
+                    sorted_list = sorted_list[:global_max]
 
                 titles = []
                 topic_new_urls = new_url_map.get(tid, set())
