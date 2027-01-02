@@ -309,11 +309,13 @@ presets:
 
     default:
       collect: true
+      search: false                # 静默时段仅采集热榜，不发起联网搜索
       analyze: false
       ai_mode: "current"
       push: false
       report_mode: "current"
       once:
+        search: true               # 每个推送时段成功搜索后不再重复请求
         analyze: true              # 每个时段只分析一次
         push: true                 # 每个时段只推送一次
 
@@ -322,21 +324,23 @@ presets:
         name: "午后速览"
         start: "15:00"
         end: "17:00"
+        search: true               # 本时段开启联网搜索
         analyze: true              # AI 分析当前热点
         ai_mode: "current"         # AI 分析当前榜单
         push: true                 # 午后看当前热点
         report_mode: "current"     # 当前在榜的新闻
-        # once 继承 default（analyze: true, push: true）→ 只推/分析一次
+        # once 继承 default（search、analyze、push 均为 true），各执行一次
 
       late_night:
         name: "深夜汇总"
         start: "22:00"
         end: "23:59"               # 当晚结束，避免跨日重复推送
+        search: true               # 本时段开启联网搜索
         analyze: true              # AI 做全天汇总分析
         ai_mode: "daily"           # AI 也分析全天内容
         push: true                 # 深夜推送当日完整汇总
         report_mode: "daily"       # 当日全部新闻汇总
-        # once 继承 default（analyze: true, push: true）→ 只推/分析一次
+        # once 继承 default（search、analyze、push 均为 true），各执行一次
 
     day_plans:
       all_day:
